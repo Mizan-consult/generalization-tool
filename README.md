@@ -88,9 +88,13 @@ top-level in legacy `run.json`).
 ## Build and run
 
 Requires Blood 0.0.25 (developed and tested against it; Blood is
-pre-1.0 and breaking changes are possible). You need a `blood`
-0.0.25 binary on PATH; no public install source is documented in
-this repository, so obtaining one is up to you. Native build/test
+pre-1.0 and breaking changes are possible). Download the
+`blood-0.0.25-<platform>` archive (linux-x86_64, linux-arm64,
+macos-arm64, or windows-x86_64) from the
+[Blood v0.0.25 release](https://github.com/anomalyco/blood/releases/tag/v0.0.25),
+verify it against `SHA256SUMS.txt` in the same release, extract
+it, and put the `blood` binary on PATH. Upstream source:
+<https://github.com/anomalyco/blood>. Native build/test
 additionally need Clang 16+ and `lld` on PATH (or set `BLOOD_CC`);
 without them `blood build` stops at the C compile stage and the
 native test lane refuses tests instead of running them — read the
