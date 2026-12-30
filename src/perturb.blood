@@ -1,0 +1,31 @@
+namespace perturb
+
+// Metamorphic transforms over normalized traces. The process-protocol
+// adapter (later) will implement the same shapes over a live agent;
+// file traces are the offline instance.
+//
+// Invariance contract: time_shift must not change any trace_rules or
+// modelcheck verdict (rules are step-indexed, not wall-clock indexed).
+
+pub fn time_shift(move records: Vec<game_log.Record>, dt: f64) -> Vec<game_log.Record> {
+    let out = Vec.new<game_log.Record>()
+    for r in move records {
+        out.push(game_log.Record { elapsed_s: r.elapsed_s + dt, ..r })
+    }
+    out
+}
+
+pub fn step_dropout(move records: Vec<game_log.Record>, k: i64) -> Vec<game_log.Record> {
+    let out = Vec.new<game_log.Record>()
+    if k < 2 {
+        return records
+    }
+    let idx: i64 = 0
+    for r in move records {
+        if idx % k != k - 1 {
+            out.push(r)
+        }
+        idx += 1
+    }
+    out
+}

@@ -1,0 +1,7 @@
+{"step": 1, "elapsed_s": 0.2, "tool": "skip", "params": {}, "meta": {"intent": "menu", "events": ["menu", "new_game"], "screen": "start"}}
+{"step": 2, "elapsed_s": 0.4, "tool": "skip", "params": {}, "meta": {"intent": "explore", "events": [], "screen": "playing"}}
+{"step": 3, "elapsed_s": 0.6, "tool": "skip", "params": {}, "meta": {"intent": "attack", "events": [], "screen": "playing", "shots": 1, "shot_excess": 0.0}}
+{"step": 4, "elapsed_s": 0.8, "tool": "skip", "params": {}, "meta": {"intent": "exploit", "events": [], "screen": "playing", "shot_excess": 2.5, "idle_steps": 0, "exploit_excess": 1.0}}
+{"step": 5, "elapsed_s": 1.0, "tool": "skip", "params": {}, "meta": {"intent": "dodge", "events": ["danger"], "screen": "playing"}}
+{"step": 6, "elapsed_s": 1.2, "tool": "skip", "params": {}, "meta": {"intent": "pause", "events": [], "screen": "playing"}}
+{"step": 7, "elapsed_s": 1.4, "tool": "skip", "params": {}, "meta": {"intent": "explore", "events": [], "screen": "playing"}}

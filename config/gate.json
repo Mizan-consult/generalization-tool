@@ -1,0 +1,12 @@
+{
+  "tuning_games": [],
+  "heldout_games": [],
+  "attestation": "Generic example gate: no experiment split is declared here. Copy this file and edit it for a run, or pass your own gate with --gate. Pinning: a conforming run producer records the Blake3 hash of the gate file as gate_sha256 in each run.json before the run; runs without it are reported gate_unpinned.",
+  "min_shots_total": 1,
+  "max_pause_run": 30,
+  "death_window": 10,
+  "max_dodge_run": 60,
+  "train_seeds": [],
+  "heldout_seeds": [],
+  "min_heldout_envs": 0
+}

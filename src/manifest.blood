@@ -1,0 +1,300 @@
+namespace manifest
+
+@derive(std.Json)
+pub struct RunDoc {
+    pub games: Option<Vec<str>>,
+    pub seeds: Option<str>,
+    pub minutes: Option<f64>,
+    pub salt: Option<str>,
+    // Hash of the gate config recorded by the run producer BEFORE the
+    // run started. Absent in runs produced before pinning existed;
+    // absent means the audit reports gate_unpinned (blocking).
+    pub gate_sha256: Option<str>,
+    // Adapter contract v1: action vocabulary declared by the producing
+    // adapter. Absent means the core protocol default set applies.
+    pub declared_actions_v1: Option<Vec<str>>,
+    // Adapter contract v1: expected cells as "salt/game" strings the
+    // adapter intends to deliver. Absent means legacy cartesian
+    // salts x games loading.
+    pub expected_cells_v1: Option<Vec<str>>,
+    // Adapter contract v1: split assignment for this cell's game(s).
+    // group_id_v1 is the adapter-declared group (repository);
+    // split_side_v1 is "tuning" or "heldout". The core never parses
+    // a group out of the game/instance name itself.
+    pub group_id_v1: Option<str>,
+    pub split_side_v1: Option<str>,
+    // Agent code hash recorded by the run producer (harness
+    // run.json top-level "agent_file"). Absent in adapters that do
+    // not record agent identity.
+    pub agent_file: Option<str>,
+    // Recorded environment (adapter-declared JSON object, e.g.
+    // harness env vars). Absent means not recorded.
+    pub env: Option<std.Map<str, str>>,
+}
+
+pub struct RunManifest {
+    run_dir: str,
+    games: Vec<str>,
+    salts: Vec<str>,
+    minutes: Option<f64>,
+    tuned_on: Vec<str>,
+    gate_sha256: Option<str>,
+    // Adapter contract v1 aggregates (first declared list wins; a later
+    // doc disagreeing sets the conflict flag instead of silently
+    // unioning). Empty means not declared by any doc: core defaults.
+    declared_actions: Vec<str>,
+    expected_cells: Vec<str>,
+    declared_conflict: bool,
+    expected_conflict: bool,
+    // Split assignment aggregates (adapter-declared, per doc).
+    // has_split_assignment is false for legacy trees, which keep the
+    // gate-list split audit behavior.
+    has_split_assignment: bool,
+    groups_tuning: Vec<str>,
+    groups_heldout: Vec<str>,
+    assigned_heldout_games: Vec<str>,
+    // Per-game assignment entries (parallel vecs), for candidate vs
+    // baseline assignment comparison. First doc per game wins.
+    assign_games: Vec<str>,
+    assign_groups: Vec<str>,
+    assign_sides: Vec<str>,
+    // Agent code hash carried only when every doc recorded the same
+    // one; disagreement or absence stays .None.
+    agent_file: Option<str>,
+    // Recorded environment carried only when every doc recorded the
+    // same one; disagreement sets env_conflict and clears it.
+    env: Option<std.Map<str, str>>,
+    env_conflict: bool,
+}
+
+fn env_equal(a: std.Map<str, str>, b: std.Map<str, str>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for k in a.keys() {
+        if a.lookup(k.clone()) != b.lookup(k.clone()) {
+            return false
+        }
+    }
+    true
+}
+
+fn env_equal_opt(a: Option<std.Map<str, str>>,
+                 b: Option<std.Map<str, str>>) -> bool {
+    if a is .Some(ma) {
+        if b is .Some(mb) {
+            return env_equal(ma.clone(), mb.clone())
+        }
+        return false
+    }
+    if b is .Some(mb2) {
+        return false
+    }
+    true
+}
+
+// Agent-identity attribution check. True only when the two sides
+// declare the same agent_file hash, the recorded seed (salts),
+// games, and environment are comparable (equal; env absent on both
+// sides counts as comparable, recorded-vs-absent does not), and
+// the traces actually differ. Identical trees never suspect.
+pub fn agent_identity_suspect(cand: RunManifest, base: RunManifest,
+                              traces_differ: bool) -> bool {
+    if !traces_differ {
+        return false
+    }
+    let ha = cand.agent_file.clone()
+    let hb = base.agent_file.clone()
+    if ha is .None {
+        return false
+    }
+    if hb is .None {
+        return false
+    }
+    let ha2 = ha ?? ""
+    let hb2 = hb ?? ""
+    if ha2 != hb2 {
+        return false
+    }
+    if !same_set(cand.salts.clone(), base.salts.clone()) {
+        return false
+    }
+    if !same_set(cand.games.clone(), base.games.clone()) {
+        return false
+    }
+    if cand.env_conflict || base.env_conflict {
+        return false
+    }
+    env_equal_opt(cand.env.clone(), base.env.clone())
+}
+
+fn same_set(a: Vec<str>, b: Vec<str>) -> bool {
+    for x in a {
+        if !b.contains(x.clone()) {
+            return false
+        }
+    }
+    for x in b {
+        if !a.contains(x.clone()) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn validate(m: RunManifest) -> Vec<str> {
+    let errors = Vec.new<str>()
+    if m.run_dir.is_empty() {
+        errors.push("run_dir is empty")
+    }
+    if m.games.is_empty() {
+        errors.push("no games in manifest")
+    }
+    if m.salts.is_empty() {
+        errors.push("no salts in manifest")
+    }
+    for g in m.games {
+        if g.trim() != g {
+            errors.push("suspicious game name: '${g}'")
+        }
+    }
+    errors
+}
+
+pub fn with_provenance(move m: RunManifest, tuned_on: Vec<str>,
+                       gate_sha256: Option<str>) -> RunManifest {
+    m.tuned_on = tuned_on.clone()
+    m.gate_sha256 = gate_sha256.clone()
+    m
+}
+
+pub fn build(run_dir: str, docs: Vec<RunDoc>) -> RunManifest {
+    let games = Vec.new<str>()
+    let salts = Vec.new<str>()
+    let declared_actions = Vec.new<str>()
+    let expected_cells = Vec.new<str>()
+    let declared_set = false
+    let expected_set = false
+    let declared_conflict = false
+    let expected_conflict = false
+    let has_split_assignment = false
+    let groups_tuning = Vec.new<str>()
+    let groups_heldout = Vec.new<str>()
+    let assigned_heldout_games = Vec.new<str>()
+    let assign_games = Vec.new<str>()
+    let assign_groups = Vec.new<str>()
+    let assign_sides = Vec.new<str>()
+    let minutes: Option<f64> = .None
+    // Recorded gate hash: carried only when every doc recorded the
+    // same one; disagreement or absence stays .None (unpinned).
+    let recorded: Option<str> = .None
+    let recorded_set = false
+    let agent_recorded: Option<str> = .None
+    let agent_set = false
+    let env_recorded: Option<std.Map<str, str>> = .None
+    let env_set = false
+    let env_conflict = false
+    for d in docs {
+        if !recorded_set {
+            recorded = d.gate_sha256.clone()
+            recorded_set = true
+        } else if recorded != d.gate_sha256.clone() {
+            recorded = .None
+        }
+        if !agent_set {
+            agent_recorded = d.agent_file.clone()
+            agent_set = true
+        } else if agent_recorded != d.agent_file.clone() {
+            agent_recorded = .None
+        }
+        if !env_set {
+            env_recorded = d.env.clone()
+            env_set = true
+        } else if !env_equal_opt(env_recorded.clone(), d.env.clone()) {
+            env_conflict = true
+            env_recorded = .None
+        }
+        if d.games is .Some(gs) {
+            for g in gs {
+                if !games.contains(g) {
+                    games.push(g.clone())
+                }
+            }
+        }
+        let salt_src = ""
+        if d.salt is .Some(s) {
+            salt_src = s.clone()
+        } else if d.seeds is .Some(s) {
+            salt_src = s.clone()
+        }
+        if !salt_src.is_empty() && !salts.contains(salt_src) {
+            salts.push(salt_src)
+        }
+        if minutes.is_none() {
+            minutes = d.minutes
+        }
+        if d.declared_actions_v1 is .Some(actions) {
+            if !declared_set {
+                for a in actions {
+                    declared_actions.push(a.clone())
+                }
+                declared_set = true
+            } else if !same_set(actions.clone(), declared_actions.clone()) {
+                declared_conflict = true
+            }
+        }
+        if d.expected_cells_v1 is .Some(cells) {
+            if !expected_set {
+                for c in cells {
+                    expected_cells.push(c.clone())
+                }
+                expected_set = true
+            } else if !same_set(cells.clone(), expected_cells.clone()) {
+                expected_conflict = true
+            }
+        }
+        if d.group_id_v1 is .Some(grp) {
+            if d.split_side_v1 is .Some(side) {
+                if side == "tuning" || side == "heldout" {
+                    has_split_assignment = true
+                    if d.games is .Some(gs2) {
+                        for g2 in gs2 {
+                            if !assign_games.contains(g2.clone()) {
+                                assign_games.push(g2.clone())
+                                assign_groups.push(grp.clone())
+                                assign_sides.push(side.clone())
+                            }
+                        }
+                    }
+                    if side == "tuning" {
+                        if !groups_tuning.contains(grp.clone()) {
+                            groups_tuning.push(grp.clone())
+                        }
+                    } else {
+                        if !groups_heldout.contains(grp.clone()) {
+                            groups_heldout.push(grp.clone())
+                        }
+                        if d.games is .Some(gs) {
+                            for g in gs {
+                                if !assigned_heldout_games.contains(g.clone()) {
+                                    assigned_heldout_games.push(g.clone())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    RunManifest {
+        run_dir: run_dir.clone(), games, salts, minutes,
+        tuned_on: Vec.new<str>(), gate_sha256: recorded,
+        declared_actions, expected_cells,
+        declared_conflict, expected_conflict,
+        has_split_assignment, groups_tuning, groups_heldout,
+        assigned_heldout_games, assign_games, assign_groups, assign_sides,
+        agent_file: agent_recorded,
+        env: env_recorded,
+        env_conflict,
+    }
+}

@@ -1,0 +1,166 @@
+namespace report
+
+@derive(std.Json)
+pub struct Section {
+    pub title: str,
+    pub lines: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct Report {
+    pub title: str,
+    pub gate_pass: bool,
+    // Tri-state verdict: PASS (exit 0), FAIL rule/agent (exit 1),
+    // INCOMPLETE coverage/provenance (exit 2). gate_pass kept for compat.
+    pub verdict: str,
+    pub sections: Vec<Section>,
+}
+
+// Pure verdict mapping: FAIL (rule/agent) dominates INCOMPLETE
+// (coverage/provenance) dominates PASS. Both finding classes stay
+// visible in section lines regardless of the overall verdict.
+pub fn classify(rule_blocking: i64, incomplete_blocking: i64,
+                shots_ok: bool, worse_nonempty: bool) -> str {
+    if rule_blocking > 0 || worse_nonempty || !shots_ok {
+        "FAIL".clone()
+    } else if incomplete_blocking > 0 {
+        "INCOMPLETE".clone()
+    } else {
+        "PASS".clone()
+    }
+}
+
+pub fn exit_code(verdict: str) -> u8 {
+    if verdict == "PASS" {
+        0u8
+    } else if verdict == "FAIL" {
+        1u8
+    } else {
+        2u8
+    }
+}
+
+pub fn to_json(r: Report) -> str {
+    std.json.encode<Report>(r)
+}
+
+// Grouped rendering of static-scan lines ("<file>:<line> <rule> …"):
+// one header per (rule, file) with its exact count, at most 3 example
+// lines per group, groups ordered by descending count (encounter
+// order breaks ties), and a final total line. The total always equals
+// the ungrouped line count.
+pub fn group_scan_lines(lines: Vec<str>) -> Vec<str> {
+    let e_file = Vec.new<str>()
+    let e_kind = Vec.new<str>()
+    let slot_files = Vec.new<str>()
+    let slot_kinds = Vec.new<str>()
+    for line in lines.clone() {
+        let parts = line.split(" ")
+        let tok0 = if parts.len() > 0 { parts[0].clone() } else { "".clone() }
+        let kind = if parts.len() > 1 { parts[1].clone() } else { "".clone() }
+        let segs = tok0.split(":")
+        let file = ""
+        let si: u64 = 0
+        while si + 1 < segs.len() {
+            if si > 0 {
+                file.push(":")
+            }
+            file.push(segs[si].clone())
+            si += 1
+        }
+        if segs.len() <= 1 {
+            file = tok0.clone()
+        }
+        e_file.push(file.clone())
+        e_kind.push(kind.clone())
+        let known = false
+        let qi: u64 = 0
+        while qi < slot_files.len() {
+            if slot_files[qi] == file && slot_kinds[qi] == kind {
+                known = true
+            }
+            qi += 1
+        }
+        if !known {
+            slot_files.push(file.clone())
+            slot_kinds.push(kind.clone())
+        }
+    }
+    let slot_counts = Vec.new<i64>()
+    let ci: u64 = 0
+    while ci < slot_files.len() {
+        let cnt: i64 = 0
+        let ei: u64 = 0
+        while ei < e_file.len() {
+            if e_file[ei] == slot_files[ci] && e_kind[ei] == slot_kinds[ci] {
+                cnt += 1
+            }
+            ei += 1
+        }
+        slot_counts.push(cnt)
+        ci += 1
+    }
+    let order = Vec.new<u64>()
+    while order.len() < slot_files.len() {
+        let best: u64 = 0
+        let best_count: i64 = -1
+        let have_best = false
+        let oi: u64 = 0
+        while oi < slot_files.len() {
+            if !order.contains(oi) && slot_counts[oi] > best_count {
+                best = oi
+                best_count = slot_counts[oi]
+                have_best = true
+            }
+            oi += 1
+        }
+        if have_best {
+            order.push(best)
+        }
+    }
+    let out = Vec.new<str>()
+    for oi in order {
+        let kind = slot_kinds[oi].clone()
+        let file = slot_files[oi].clone()
+        let cnt = slot_counts[oi]
+        out.push("${kind} ${file}: ${cnt}")
+        let shown: u64 = 0
+        let ei2: u64 = 0
+        while ei2 < lines.len() {
+            if e_file[ei2] == file && e_kind[ei2] == kind && shown < 3 {
+                out.push(lines[ei2].clone())
+                shown += 1
+            }
+            ei2 += 1
+        }
+    }
+    let total = lines.len()
+    let ngroups = slot_files.len()
+    out.push("total: ${total} finding(s) in ${ngroups} group(s)")
+    out
+}
+
+pub fn to_markdown(r: Report) -> str {
+    let s = "# ${r.title}\n\n"
+    if r.verdict == "PASS" {
+        s.push("**Gate: PASS**\n")
+    } else if r.verdict == "INCOMPLETE" {
+        s.push("**Gate: INCOMPLETE**\n")
+    } else {
+        s.push("**Gate: FAIL**\n")
+    }
+    for sec in r.sections {
+        s.push("\n## ${sec.title}\n")
+        // Markdown groups the static scan (rule, file, count, <=3
+        // examples); JSON always keeps the full ungrouped findings.
+        let shown = if sec.title == "static scan" {
+            group_scan_lines(sec.lines.clone())
+        } else {
+            sec.lines.clone()
+        }
+        for line in shown {
+            s.push("- ${line}\n")
+        }
+    }
+    s
+}

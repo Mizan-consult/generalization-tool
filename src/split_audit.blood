@@ -1,0 +1,210 @@
+namespace split_audit
+
+@derive(std.Json)
+pub struct GateConfig {
+    pub tuning_games: Vec<str>,
+    pub heldout_games: Vec<str>,
+    pub attestation: Option<str>,
+    pub min_shots_total: Option<i64>,
+    pub max_pause_run: Option<i64>,
+    pub death_window: Option<i64>,
+    pub max_dodge_run: Option<i64>,
+    pub train_seeds: Vec<str>,
+    pub heldout_seeds: Vec<str>,
+    pub min_heldout_envs: Option<i64>,
+}
+
+pub struct Finding {
+    pub kind: str,
+    pub detail: str,
+}
+
+fn hex_byte(b: u8, mut out: std.bytes.Bytes) {
+    let hi = b / 16
+    let lo = b % 16
+    out.push_byte(if hi < 10 { 48 + hi } else { 87 + hi })
+    out.push_byte(if lo < 10 { 48 + lo } else { 87 + lo })
+}
+
+pub fn hash_text(s: str) -> str {
+    let h = std.hash.Blake3.new()
+    h.update(std.bytes.of_str(s))
+    let digest = h.finish()
+    let out = std.bytes.Bytes.new()
+    for b in digest {
+        hex_byte(b, mut out)
+    }
+    let text: Option<str> = try out.to_str()
+    text ?? ""
+}
+
+// Split leakage findings for one manifest: a declared group assigned
+// to both tuning and held-out sides. Sorted so lines are deterministic.
+pub fn leakage_findings(m: manifest.RunManifest) -> Vec<Finding> {
+    let leaked = Vec.new<str>()
+    for g in m.groups_tuning {
+        if m.groups_heldout.contains(g.clone()) && !leaked.contains(g.clone()) {
+            leaked.push(g.clone())
+        }
+    }
+    let leaked_sorted = Vec.new<str>()
+    while leaked_sorted.len() < leaked.len() {
+        let best = ""
+        let have_best = false
+        for g in leaked.clone() {
+            if !leaked_sorted.contains(g.clone()) {
+                if !have_best || g < best {
+                    best = g.clone()
+                    have_best = true
+                }
+            }
+        }
+        if have_best {
+            leaked_sorted.push(best.clone())
+        }
+    }
+    let out = Vec.new<Finding>()
+    for g in leaked_sorted {
+        out.push(Finding {
+            kind: "split_leakage".clone(),
+            detail: "group '${g}' assigned to both tuning and held-out sides",
+        })
+    }
+    out
+}
+
+// Candidate vs baseline split-assignment disagreement, per game.
+// Only when both sides declare assignments (legacy trees: none).
+pub fn assignment_mismatches(cand: manifest.RunManifest,
+                             base: manifest.RunManifest) -> Vec<Finding> {
+    let out = Vec.new<Finding>()
+    if !cand.has_split_assignment || !base.has_split_assignment {
+        return out
+    }
+    let i: u64 = 0
+    while i < cand.assign_games.len() {
+        let g = cand.assign_games[i].clone()
+        let cg = cand.assign_groups[i].clone()
+        let cs = cand.assign_sides[i].clone()
+        let bg = ""
+        let bs = ""
+        let found = false
+        let j: u64 = 0
+        while j < base.assign_games.len() {
+            if base.assign_games[j] == g {
+                bg = base.assign_groups[j].clone()
+                bs = base.assign_sides[j].clone()
+                found = true
+            }
+            j += 1
+        }
+        if !found {
+            out.push(Finding {
+                kind: "split_assignment_mismatch".clone(),
+                detail: "game '${g}' candidate group='${cg}' side='${cs}' baseline group='<none>' side='<none>'",
+            })
+        } else if bg != cg || bs != cs {
+            out.push(Finding {
+                kind: "split_assignment_mismatch".clone(),
+                detail: "game '${g}' candidate group='${cg}' side='${cs}' baseline group='${bg}' side='${bs}'",
+            })
+        }
+        i += 1
+    }
+    let i2: u64 = 0
+    while i2 < base.assign_games.len() {
+        let g = base.assign_games[i2].clone()
+        let bg = base.assign_groups[i2].clone()
+        let bs = base.assign_sides[i2].clone()
+        let in_cand = cand.assign_games.contains(g.clone())
+        if !in_cand {
+            out.push(Finding {
+                kind: "split_assignment_mismatch".clone(),
+                detail: "game '${g}' candidate group='<none>' side='<none>' baseline group='${bg}' side='${bs}'",
+            })
+        }
+        i2 += 1
+    }
+    out
+}
+
+// Leakage checks between the declared tuning split and the evaluated
+// run, plus gate pinning: the gate criteria must be the ones declared
+// before the run, not edited afterwards.
+pub fn audit(m: manifest.RunManifest, gate: GateConfig,
+             recorded_hash: Option<str>, current_hash: str) -> Vec<Finding> {
+    let out = Vec.new<Finding>()
+    for g in m.tuned_on {
+        if gate.heldout_games.contains(g.clone()) {
+            out.push(Finding {
+                kind: "tuning_leakage".clone(),
+                detail: "tuned on held-out game '${g}'",
+            })
+        }
+    }
+    for g in gate.tuning_games {
+        if !m.tuned_on.contains(g.clone()) {
+            out.push(Finding {
+                kind: "undeclared_tuning".clone(),
+                detail: "gate declares tuning on '${g}' but run manifest does not",
+            })
+        }
+    }
+    for s in gate.train_seeds {
+        if gate.heldout_seeds.contains(s.clone()) {
+            out.push(Finding {
+                kind: "config_seed_overlap".clone(),
+                detail: "seed '${s}' declared in both train and held-out sets",
+            })
+        }
+    }
+    for s in m.salts {
+        if gate.heldout_seeds.contains(s.clone())
+            && gate.train_seeds.contains(s.clone()) {
+            out.push(Finding {
+                kind: "seed_leakage".clone(),
+                detail: "run salt '${s}' is both a train and a held-out seed",
+            })
+        }
+    }
+    // Held-out envs present: adapter-declared split assignment when
+    // present (group/side per cell), else the legacy gate game lists.
+    let heldout_present: i64 = 0
+    if m.has_split_assignment {
+        for _g in m.assigned_heldout_games {
+            heldout_present += 1
+        }
+    } else {
+        for g in m.games {
+            if gate.heldout_games.contains(g.clone()) {
+                heldout_present += 1
+            }
+        }
+    }
+    // Split leakage: the same declared group on both sides.
+    for f in leakage_findings(m.clone()) {
+        out.push(f.clone())
+    }
+    let need = gate.min_heldout_envs ?? 0
+    if heldout_present < need {
+        out.push(Finding {
+            kind: "insufficient_heldout_sample".clone(),
+            detail: "${heldout_present} held-out env(s) in run, need ${need}",
+        })
+    }
+    if recorded_hash is .None {
+        out.push(Finding {
+            kind: "gate_unpinned".clone(),
+            detail: "run manifest carries no gate hash; criteria not pinned before run",
+        })
+    }
+    if recorded_hash is .Some(h) {
+        if h != current_hash {
+            out.push(Finding {
+                kind: "gate_changed_after_run".clone(),
+                detail: "gate hash differs from the one recorded at run start",
+            })
+        }
+    }
+    out
+}

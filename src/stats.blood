@@ -1,0 +1,123 @@
+namespace stats
+
+pub struct EnvStats {
+    pub env: str,
+    pub salt: str,
+    pub steps: i64,
+    pub shots: i64,
+    pub deaths: i64,
+    pub menus: i64,
+    pub restarts: i64,
+    pub dodge_steps: i64,
+    pub pause_steps: i64,
+    pub max_pause_run: i64,
+    pub rewards: i64,
+}
+
+fn has_event(r: game_log.Record, name: str) -> bool {
+    r.events.contains(name)
+}
+
+pub fn summarize(records: Vec<game_log.Record>) -> EnvStats {
+    let env = ""
+    let salt = ""
+    let steps: i64 = 0
+    let shots: i64 = 0
+    let deaths: i64 = 0
+    let menus: i64 = 0
+    let restarts: i64 = 0
+    let dodge_steps: i64 = 0
+    let pause_steps: i64 = 0
+    let pause_run: i64 = 0
+    let max_pause_run: i64 = 0
+    let rewards: i64 = 0
+    let prev_screen = ""
+    for r in records {
+        if steps == 0 {
+            env = r.env.clone()
+            salt = r.salt.clone()
+        }
+        steps += 1
+        if r.intent == "attack" {
+            shots += 1
+        }
+        if has_event(r, "death") {
+            deaths += 1
+        }
+        if (r.screen == "menu" || r.screen == "game_over" || r.screen == "start")
+            && prev_screen != r.screen {
+            menus += 1
+        }
+        prev_screen = r.screen.clone()
+        if r.intent == "restart" {
+            restarts += 1
+        }
+        if r.intent == "dodge" {
+            dodge_steps += 1
+        }
+        if r.intent == "pause" {
+            pause_steps += 1
+            pause_run += 1
+            if pause_run > max_pause_run {
+                max_pause_run = pause_run
+            }
+        } else {
+            pause_run = 0
+        }
+        if r.meta.tick_credit is .Some(t) {
+            rewards += t
+        }
+    }
+    EnvStats {
+        env, salt, steps, shots, deaths, menus, restarts,
+        dodge_steps, pause_steps, max_pause_run, rewards,
+    }
+}
+
+fn key(s: EnvStats) -> str {
+    "${s.env}/${s.salt}"
+}
+
+pub fn compare(baseline: Vec<EnvStats>, candidate: Vec<EnvStats>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for c in candidate {
+        let base: Option<EnvStats> = .None
+        for b in baseline {
+            if b.env == c.env && b.salt == c.salt {
+                base = .Some(b.clone())
+            }
+        }
+        let k = key(c)
+        if base is .None {
+            out.push("WORSE ${k} missing from baseline")
+            continue
+        }
+        let b = (base ?? c).clone()
+        if c.deaths > b.deaths {
+            out.push("WORSE ${k} deaths +${c.deaths - b.deaths}")
+        }
+        if c.rewards < b.rewards {
+            out.push("WORSE ${k} rewards ${c.rewards - b.rewards}")
+        }
+        if c.shots == 0 && b.shots > 0 {
+            out.push("WORSE ${k} shots lost")
+        }
+        if c.steps == 0 && b.steps > 0 {
+            out.push("WORSE ${k} played no steps")
+        }
+    }
+    // Fail closed on envs that vanished from the candidate: iterate
+    // the baseline keys too, not only the candidate's.
+    for b in baseline {
+        let present = false
+        for c in candidate {
+            if b.env == c.env && b.salt == c.salt {
+                present = true
+            }
+        }
+        if !present {
+            out.push("WORSE ${key(b)} missing from candidate")
+        }
+    }
+    out
+}

@@ -1,0 +1,12 @@
+{
+ "games": [
+  "demo-orbit"
+ ],
+ "seeds": "seed-1",
+ "salt": "seed-1",
+ "minutes": 1.0,
+ "agent_file": "demo-agent-code-hash-new",
+ "env": {
+  "GGA_HEADLESS": "1"
+ }
+}

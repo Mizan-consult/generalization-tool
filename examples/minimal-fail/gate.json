@@ -1,0 +1,16 @@
+{
+ "tuning_games": [
+  "demo-orbit"
+ ],
+ "heldout_games": [],
+ "attestation": "Synthetic minimal-fail example gate: pause runs over 3 steps violate rule max_pause_run. Candidate docs deliberately omit gate_sha256 to also produce gate_unpinned (incomplete); rule FAIL dominates the verdict (precedence demo).",
+ "min_shots_total": 1,
+ "max_pause_run": 3,
+ "death_window": 10,
+ "max_dodge_run": 60,
+ "train_seeds": [
+  "seed-1"
+ ],
+ "heldout_seeds": [],
+ "min_heldout_envs": 0
+}

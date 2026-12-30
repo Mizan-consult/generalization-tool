@@ -1,0 +1,20 @@
+{
+  "_note": "Violation counts from trace_rules.check plus modelcheck.check over each steps.jsonl (not verdict() output, which deduplicates).",
+  "clean": {},
+  "pause_stuck": {
+    "pause_must_exit": 1
+  },
+  "death_no_follow": {
+    "death_then_menu_or_restart": 1
+  },
+  "exploit_gate_violation": {
+    "exploit_gate": 2
+  },
+  "model_attack_danger": {
+    "model_attack_requires_safe_playing": 1,
+    "shot_needs_excess": 1
+  },
+  "shot_no_excess": {
+    "shot_needs_excess": 1
+  }
+}

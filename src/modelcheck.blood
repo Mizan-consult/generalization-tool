@@ -1,0 +1,110 @@
+namespace modelcheck
+
+// Abstract state machine over (screen, intent) records: hand-authored
+// transitions mirroring the planner's priority order (death, danger,
+// dodge-hold, attack, exploit). Not extracted from planner code, so
+// drift between the two is possible; death_reaches_menu() checks the
+// graph below only. Conformance violations are reported in
+// trace_rules.Violation shape so reports stay uniform.
+
+fn has_event(r: game_log.Record, name: str) -> bool {
+    r.events.contains(name)
+}
+
+pub fn check(records: Vec<game_log.Record>) -> Vec<trace_rules.Violation> {
+    let out = Vec.new<trace_rules.Violation>()
+    let n = records.len()
+    let prev_intent = ""
+    let i: u64 = 0
+    while i < n {
+        let r = records[i]
+        if r.intent == "exploit" && r.screen != "playing" {
+            out.push(trace_rules.Violation {
+                rule: "model_exploit_requires_playing".clone(), step: r.step,
+                detail: "exploit on screen '${r.screen}'",
+            })
+        }
+        if r.intent == "attack" {
+            let in_danger = has_event(r, "danger")
+            if r.screen != "playing" || in_danger {
+                out.push(trace_rules.Violation {
+                    rule: "model_attack_requires_safe_playing".clone(), step: r.step,
+                    detail: "attack on '${r.screen}'",
+                })
+            }
+        }
+        if r.intent == "pause" && prev_intent != "pause" && prev_intent != "dodge"
+            && !has_event(r, "interruption") {
+            out.push(trace_rules.Violation {
+                rule: "model_pause_entry".clone(), step: r.step,
+                detail: "pause entered from '${prev_intent}' without interruption",
+            })
+        }
+        if r.intent == "restart" {
+            let found = false
+            let k: u64 = 0
+            let lo = if i >= 10 { i - 10 } else { 0 }
+            while k < i {
+                if k >= lo && has_event(records[k], "death") {
+                    found = true
+                    break
+                }
+                k += 1
+            }
+            if !found {
+                out.push(trace_rules.Violation {
+                    rule: "model_restart_needs_death".clone(), step: r.step,
+                    detail: "restart without recent death event",
+                })
+            }
+        }
+        prev_intent = r.intent.clone()
+        i += 1
+    }
+    out
+}
+
+// Reachability over the abstract intent graph: from a death, can the
+// agent reach menu/restart behaviour at all?
+pub fn death_reaches_menu() -> bool {
+    let edges = std.Map.new<str, Vec<str>>()
+    edges.insert("death".clone(), vec_of(["menu", "restart", "explore"]))
+    edges.insert("menu".clone(), vec_of(["explore", "hover", "menu"]))
+    edges.insert("restart".clone(), vec_of(["menu", "explore"]))
+    edges.insert("explore".clone(), vec_of(["menu", "explore", "dodge"]))
+    edges.insert("dodge".clone(), vec_of(["pause", "dodge"]))
+    edges.insert("pause".clone(), vec_of(["explore", "dodge", "attack"]))
+    edges.insert("attack".clone(), vec_of(["attack", "dodge", "exploit"]))
+    edges.insert("exploit".clone(), vec_of(["exploit", "dodge"]))
+
+    let visited = std.Set.new<str>()
+    let queue = Vec.new<str>()
+    queue.push("death".clone())
+    visited.insert("death".clone())
+    let head: u64 = 0
+    while head < queue.len() {
+        let cur = queue[head].clone()
+        head += 1
+        if cur == "menu" || cur == "restart" {
+            return true
+        }
+        let nexts: Option<Vec<str>> = edges.lookup(cur)
+        if nexts is .Some(ns) {
+            for nx in ns {
+                if !visited.contains(nx.clone()) {
+                    visited.insert(nx.clone())
+                    queue.push(nx.clone())
+                }
+            }
+        }
+    }
+    false
+}
+
+fn vec_of(items: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for it in items {
+        out.push(it.clone())
+    }
+    out
+}

@@ -1,0 +1,5 @@
+{"step": 1, "elapsed_s": 0.2, "tool": "skip", "params": {}, "meta": {"intent": "explore", "events": [], "screen": "playing"}}
+{"step": 2, "elapsed_s": 0.4, "tool": "skip", "params": {}, "meta": {"intent": "explore", "events": ["death"], "screen": "playing"}}
+{"step": 3, "elapsed_s": 0.6, "tool": "skip", "params": {}, "meta": {"intent": "explore", "events": [], "screen": "playing"}}
+{"step": 4, "elapsed_s": 0.8, "tool": "skip", "params": {}, "meta": {"intent": "explore", "events": [], "screen": "playing"}}
+{"step": 5, "elapsed_s": 1.0, "tool": "skip", "params": {}, "meta": {"intent": "explore", "events": [], "screen": "playing"}}

@@ -1,0 +1,16 @@
+namespace ingest
+
+// Read a JSONL file as lines, one record per line. The whole file is
+// read into memory first (std.sys.Fs.read_text); decoding then happens
+// record-by-record, so one malformed line does not fail the file.
+pub fn lines(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(path)?
+    let out = Vec.new<str>()
+    for line in text.lines() {
+        let t = line.trim()
+        if !t.is_empty() {
+            out.push(t.clone())
+        }
+    }
+    out
+}

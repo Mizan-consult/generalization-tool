@@ -1,0 +1,193 @@
+namespace static_scan
+
+@derive(std.Json)
+pub struct Exception {
+    pattern: str,
+    scope: str,
+    justification: str,
+    review_by: str,
+}
+
+@derive(std.Json)
+pub struct Allowlist {
+    exceptions: Vec<Exception>,
+}
+
+pub struct Finding {
+    pub kind: str,
+    pub file: str,
+    pub line: i64,
+    pub detail: str,
+}
+
+fn is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+fn is_word(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+// A scope matches a scanned file path when it is empty, equal, or a
+// path suffix of it — so relative scopes ("demo_pkg/planner.py")
+// match whether the scan root was given relative or absolute.
+pub fn scope_matches(path: str, scope: str) -> bool {
+    if scope.is_empty() || path == scope {
+        return true
+    }
+    let suffixed = "/${scope}"
+    path.ends_with(suffixed.clone())
+}
+
+fn allowed(token: str, scope: str, exceptions: Vec<Exception>, today: str) -> bool {
+    for exc in exceptions {
+        if exc.pattern == token
+            && scope_matches(scope.clone(), exc.scope.clone())
+            && exc.review_by >= today {
+            return true
+        }
+    }
+    false
+}
+
+fn token_of(bytes: std.bytes.Bytes) -> str {
+    let s: Option<str> = try bytes.to_str()
+    s ?? ""
+}
+
+pub fn scan_file(path: str, game_ids: Vec<str>, exceptions: Vec<Exception>,
+                 today: str) -> Vec<Finding>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(path)?
+    let findings = Vec.new<Finding>()
+    let in_triple = false
+    let lineno: i64 = 0
+    for line in text.lines() {
+        lineno += 1
+        let trimmed = line.trim()
+        if trimmed.starts_with("\"\"\"") {
+            in_triple = !in_triple
+            continue
+        }
+        if in_triple {
+            continue
+        }
+        let n = line.len()
+        let i: u64 = 0
+        let prev: u8 = 32
+        while i < n {
+            let b = line.byte(i)
+            if b == 35 {
+                break
+            }
+            if b == 34 {
+                let buf = std.bytes.Bytes.new()
+                i += 1
+                while i < n {
+                    let c = line.byte(i)
+                    if c == 92 {
+                        i += 1
+                        if i < n {
+                            buf.push_byte(line.byte(i))
+                            i += 1
+                        }
+                        continue
+                    }
+                    if c == 34 {
+                        break
+                    }
+                    buf.push_byte(c)
+                    i += 1
+                }
+                let tok = token_of(buf)
+                for gid in game_ids {
+                    if tok == gid {
+                        findings.push(Finding {
+                            kind: "game_identity_literal".clone(),
+                            file: path.clone(),
+                            line: lineno,
+                            detail: "literal '${tok}'",
+                        })
+                    }
+                }
+                prev = 34
+                i += 1
+                continue
+            }
+            if is_digit(b) || (b == 45 && i + 1 < n && is_digit(line.byte(i + 1))) {
+                if is_word(prev) || prev == 46 {
+                    prev = b
+                    i += 1
+                    continue
+                }
+                let buf = std.bytes.Bytes.new()
+                if b == 45 {
+                    buf.push_byte(b)
+                    i += 1
+                }
+                while i < n && is_digit(line.byte(i)) {
+                    buf.push_byte(line.byte(i))
+                    i += 1
+                }
+                if i + 1 < n && line.byte(i) == 46 && is_digit(line.byte(i + 1)) {
+                    buf.push_byte(46)
+                    i += 1
+                    while i < n && is_digit(line.byte(i)) {
+                        buf.push_byte(line.byte(i))
+                        i += 1
+                    }
+                }
+                if i < n && (line.byte(i) == 101 || line.byte(i) == 69) {
+                    let save = i
+                    buf.push_byte(line.byte(i))
+                    i += 1
+                    if i < n && (line.byte(i) == 43 || line.byte(i) == 45) {
+                        buf.push_byte(line.byte(i))
+                        i += 1
+                    }
+                    if i < n && is_digit(line.byte(i)) {
+                        while i < n && is_digit(line.byte(i)) {
+                            buf.push_byte(line.byte(i))
+                            i += 1
+                        }
+                    } else {
+                        i = save
+                    }
+                }
+                let tok = token_of(buf)
+                if !allowed(tok.clone(), path.clone(), exceptions.clone(), today.clone()) {
+                    findings.push(Finding {
+                        kind: "magic_number".clone(),
+                        file: path.clone(),
+                        line: lineno,
+                        detail: "literal ${tok}",
+                    })
+                }
+                prev = 48
+                continue
+            }
+            prev = b
+            i += 1
+        }
+    }
+    findings
+}
+
+pub fn scan_tree(root: str, game_ids: Vec<str>, exceptions: Vec<Exception>,
+                 today: str) -> Vec<Finding>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out = Vec.new<Finding>()
+    for entry in std.sys.Fs.list(root)? {
+        let p = std.path.join(root, entry.name)
+        if entry.kind is .Dir {
+            for f in move scan_tree(p.clone(), game_ids.clone(), exceptions.clone(), today.clone())? {
+                out.push(move f)
+            }
+        } else if entry.kind is .File && entry.name.ends_with(".py") {
+            for f in move scan_file(p.clone(), game_ids.clone(), exceptions.clone(), today.clone())? {
+                out.push(move f)
+            }
+        }
+    }
+    out
+}

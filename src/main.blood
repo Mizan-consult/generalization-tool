@@ -1,0 +1,408 @@
+namespace main
+
+// CLI + effects wiring, plus the gate verdict policy: which findings
+// block (all of them: every trace/model violation, every static-scan
+// and split-audit finding, every missing/corrupt trace note) and the
+// exit code (0 = PASS, 1 = FAIL). Check algorithms live in their own
+// modules; the policy of what fails the gate lives here.
+
+fn opt(args: Vec<str>, flag: str) -> str {
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        if args[i] == flag {
+            return args[i + 1].clone()
+        }
+        i += 1
+    }
+    ""
+}
+
+fn load_trace(run_dir: str, salt: str, game: str, mut notes: Vec<str>)
+    -> Vec<game_log.Record>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out = Vec.new<game_log.Record>()
+    let path = game_log.steps_path(run_dir, salt, game)
+    if !std.sys.Fs.exists(path.clone())? {
+        notes.push("missing trace: ${path}")
+        return out
+    }
+    let bad: i64 = 0
+    for line in ingest.lines(path.clone())? {
+        let row: Option<game_log.StepRow> = try game_log.decode_line(line.clone())
+        if row is .Some(r) {
+            out.push(game_log.normalize(r, game.clone(), salt.clone()))
+        } else {
+            bad += 1
+        }
+    }
+    if bad > 0 {
+        notes.push("skipped ${bad} undecodable lines in ${path}")
+    }
+    out
+}
+
+fn set_diff(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for x in a {
+        if !b.contains(x.clone()) && !out.contains(x.clone()) {
+            out.push(x.clone())
+        }
+    }
+    out
+}
+
+fn join_examples(items: Vec<str>) -> str {
+    let out = ""
+    let shown: u64 = 0
+    for it in items {
+        if shown < 3 {
+            if shown > 0 {
+                out.push(", ")
+            }
+            out.push(it.clone())
+            shown += 1
+        }
+    }
+    out
+}
+
+fn stat_has(v: Vec<stats.EnvStats>, env: str, salt: str) -> bool {
+    for s in v {
+        if s.env == env && s.salt == salt {
+            return true
+        }
+    }
+    false
+}
+
+fn load_all(run_dir: str, m: manifest.RunManifest, mut notes: Vec<str>)
+    -> Vec<Vec<game_log.Record>>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let traces = Vec.new<Vec<game_log.Record>>()
+    if !m.expected_cells.is_empty() {
+        // Adapter contract v1: load exactly the declared cells. Missing
+        // expected cells surface as missing-trace notes; present cells
+        // that were not declared expected are reported by name.
+        for cell in m.expected_cells {
+            let parts = cell.split("/")
+            if parts.len() != 2 {
+                notes.push("invalid expected cell: ${cell}")
+            } else {
+                traces.push(load_trace(run_dir.clone(), parts[0].clone(), parts[1].clone(), mut notes)?)
+            }
+        }
+        let root = std.path.join(std.path.join(run_dir.clone(), "runs"), "eval")
+        if std.sys.Fs.exists(root.clone())? {
+            for salt_entry in std.sys.Fs.list(root.clone())? {
+                if salt_entry.kind is .Dir {
+                    let salt_dir = std.path.join(root.clone(), salt_entry.name.clone())
+                    for game_entry in std.sys.Fs.list(salt_dir)? {
+                        if game_entry.kind is .Dir {
+                            let key = "${salt_entry.name}/${game_entry.name}"
+                            if !m.expected_cells.contains(key.clone()) {
+                                notes.push("unexpected cell: ${key}")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return traces
+    }
+    for salt in m.salts {
+        for game in m.games {
+            traces.push(load_trace(run_dir.clone(), salt.clone(), game.clone(), mut notes)?)
+        }
+    }
+    traces
+}
+
+fn violation_lines(violations: Vec<trace_rules.Violation>) -> Vec<str> {
+    let lines = Vec.new<str>()
+    for v in violations {
+        lines.push("${v.rule} step=${v.step} ${v.detail}")
+    }
+    lines
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let baseline_dir = opt(args.clone(), "--baseline")
+        let candidate_dir = opt(args.clone(), "--candidate")
+        let repo = opt(args.clone(), "--repo")
+        let gate_path = opt(args.clone(), "--gate")
+        let allowlist_path = opt(args.clone(), "--allowlist")
+        let out_dir = opt(args.clone(), "--out")
+        let gate_file = if gate_path.is_empty() { "config/gate.json".clone() } else { gate_path }
+        let allow_file = if allowlist_path.is_empty() { "config/allowlist.json".clone() } else { allowlist_path }
+        let out_root = if out_dir.is_empty() { "out".clone() } else { out_dir }
+
+        let gate_text = std.sys.Fs.read_text(gate_file.clone())?
+        let gate = std.json.decode<split_audit.GateConfig>(gate_text.clone())?
+        let gate_hash = split_audit.hash_text(gate_text.clone())
+        let allow_text = std.sys.Fs.read_text(allow_file.clone())?
+        let allowlist = std.json.decode<static_scan.Allowlist>(allow_text.clone())?
+        let today = std.sys.Env.var("GEN_TODAY") ?? "1970-01-01"
+
+        let notes = Vec.new<str>()
+        let cand_docs = game_log.load_run_docs(candidate_dir.clone(), mut notes)?
+        let cand0 = manifest.build(candidate_dir.clone(), cand_docs)
+        // The recorded gate hash comes from the run documents, never
+        // from the gate file just read. Absent on pre-pinning runs:
+        // the audit then reports gate_unpinned, which blocks.
+        let recorded = cand0.gate_sha256.clone()
+        let cand = manifest.with_provenance(
+            cand0, gate.tuning_games.clone(), recorded.clone())
+        let base_docs = game_log.load_run_docs(baseline_dir.clone(), mut notes)?
+        let base = manifest.build(baseline_dir.clone(), base_docs)
+
+        let cand_traces = load_all(candidate_dir.clone(), cand, mut notes)?
+        let base_traces = load_all(baseline_dir.clone(), base, mut notes)?
+
+        let cfg = trace_rules.RulesConfig {
+            max_pause_run: gate.max_pause_run ?? 30,
+            death_window: gate.death_window ?? 10,
+            max_dodge_run: gate.max_dodge_run ?? 60,
+        }
+
+        let sections = Vec.new<report.Section>()
+
+        // static scan (skipped entirely when --repo is not given)
+        let scan_lines = Vec.new<str>()
+        let scan_blocking: i64 = 0
+        if !repo.is_empty() {
+            let findings = static_scan.scan_tree(
+                repo.clone(), cand.games.clone(), allowlist.exceptions.clone(), today.clone())?
+            for f in findings {
+                scan_lines.push("${f.file}:${f.line} ${f.kind} ${f.detail}")
+                scan_blocking += 1
+            }
+        }
+        sections.push(report.Section { title: "static scan".clone(), lines: scan_lines })
+
+        // trace rules + model spec
+        let rule_lines = Vec.new<str>()
+        let shots_total: i64 = 0
+        let rule_blocking: i64 = 0
+        let incomplete_blocking: i64 = 0
+        for trace in cand_traces {
+            let vs = trace_rules.check_declared(trace.clone(), cfg, cand.declared_actions.clone())
+            let ms = modelcheck.check(trace.clone())
+            for v in vs {
+                rule_lines.push("${v.rule}: ${v.detail}")
+                if trace_rules.is_structural(v.rule.clone()) {
+                    incomplete_blocking += 1
+                } else {
+                    rule_blocking += 1
+                }
+            }
+            for v in ms {
+                rule_lines.push("${v.rule}: ${v.detail}")
+                rule_blocking += 1
+            }
+            for r in trace {
+                if r.intent == "attack" {
+                    shots_total += 1
+                }
+            }
+        }
+        // Baseline traces are checked against the candidate's declared
+        // vocabulary. Offenders are an invalid baseline (incomplete),
+        // never an agent rule FAIL. Legacy mode: unchecked, unchanged.
+        if !cand.declared_actions.is_empty() {
+            for trace in base_traces {
+                for r in trace {
+                    if !cand.declared_actions.contains(r.tool.clone()) {
+                        rule_lines.push("invalid_baseline: undeclared action '${r.tool}' step=${r.step} (outside candidate declared_actions_v1)")
+                        incomplete_blocking += 1
+                    }
+                }
+            }
+        }
+        // Baseline behavioral symmetry: baseline violations (behavioral
+        // or structural) are invalid-baseline incomplete findings,
+        // never candidate FAIL. undeclared_action is already named
+        // per-record above in declared mode; in legacy mode it stays
+        // unchecked, as before.
+        for trace in base_traces.clone() {
+            let bvs = trace_rules.check_declared(trace.clone(), cfg, cand.declared_actions.clone())
+            for v in bvs {
+                if v.rule != "undeclared_action" {
+                    rule_lines.push("invalid_baseline: ${v.rule}: ${v.detail}")
+                    incomplete_blocking += 1
+                }
+            }
+        }
+        for n in notes {
+            // Missing traces and undecodable lines are coverage
+            // problems: incomplete (exit 2), never an agent FAIL.
+            rule_lines.push(n.clone())
+            incomplete_blocking += 1
+        }
+        rule_blocking += scan_blocking
+        sections.push(report.Section { title: "trace rules".clone(), lines: rule_lines })
+
+        // split audit
+        let audit_lines = Vec.new<str>()
+        for f in split_audit.audit(cand.clone(), gate, recorded.clone(), gate_hash.clone()) {
+            audit_lines.push("${f.kind}: ${f.detail}")
+            if f.kind == "insufficient_heldout_sample" || f.kind == "gate_unpinned"
+                || f.kind == "gate_changed_after_run" {
+                incomplete_blocking += 1
+            } else {
+                rule_blocking += 1
+            }
+        }
+        // Baseline split leakage is symmetric with candidate leakage:
+        // a group on both sides within the baseline is a rule FAIL,
+        // named as baseline.
+        for f in split_audit.leakage_findings(base.clone()) {
+            audit_lines.push("baseline_${f.kind}: ${f.detail}")
+            rule_blocking += 1
+        }
+        // Candidate vs baseline assignment disagreement (incomplete).
+        for f in split_audit.assignment_mismatches(cand.clone(), base.clone()) {
+            audit_lines.push("${f.kind}: ${f.detail}")
+            incomplete_blocking += 1
+        }
+        // Agent identity: both sides declare the same agent_file hash,
+        // recorded seed/games are comparable with no recorded
+        // environment conflict, but the run traces differ. Legacy run
+        // docs carry no version/label field
+        // to attribute the change to, so this is an incomplete
+        // finding, never a FAIL. Identical or incomparable trees
+        // (self-compare, different conditions) never trigger it.
+        if cand.agent_file is .Some(ha) {
+            if base.agent_file is .Some(hb) {
+                if ha == hb
+                    && manifest.agent_identity_suspect(cand.clone(), base.clone(),
+                        trace_rules.traces_differ(cand_traces.clone(), base_traces.clone())) {
+                    if cand.env is .None {
+                        audit_lines.push("identical_agent_file: both sides declare agent_file '${ha}' with comparable seed/games and no recorded environment conflict but differing traces (no version/label field in run docs to attribute the change)")
+                    } else {
+                        audit_lines.push("identical_agent_file: both sides declare agent_file '${ha}' with comparable seed/games/environment but differing traces (no version/label field in run docs to attribute the change)")
+                    }
+                    incomplete_blocking += 1
+                }
+            }
+        }
+        // Declaration contract: intra-side conflicts and cross-side
+        // mismatches are named with counts/examples (incomplete).
+        // Legacy only when both sides declare nothing of that kind.
+        if cand.declared_conflict {
+            audit_lines.push("declaration_mismatch: declared_actions_v1 conflict within candidate docs")
+            incomplete_blocking += 1
+        }
+        if base.declared_conflict {
+            audit_lines.push("declaration_mismatch: declared_actions_v1 conflict within baseline docs")
+            incomplete_blocking += 1
+        }
+        if cand.expected_conflict {
+            audit_lines.push("declaration_mismatch: expected_cells_v1 conflict within candidate docs")
+            incomplete_blocking += 1
+        }
+        if base.expected_conflict {
+            audit_lines.push("declaration_mismatch: expected_cells_v1 conflict within baseline docs")
+            incomplete_blocking += 1
+        }
+        if !cand.declared_actions.is_empty() || !base.declared_actions.is_empty() {
+            let cand_only = set_diff(cand.declared_actions.clone(), base.declared_actions.clone())
+            let base_only = set_diff(base.declared_actions.clone(), cand.declared_actions.clone())
+            if !cand_only.is_empty() || !base_only.is_empty() {
+                let n_cand = cand_only.len()
+                let n_base = base_only.len()
+                audit_lines.push("declaration_mismatch: declared_actions_v1 cand_only=${n_cand} [${join_examples(cand_only.clone())}] base_only=${n_base} [${join_examples(base_only.clone())}]")
+                incomplete_blocking += 1
+            }
+        }
+        if !cand.expected_cells.is_empty() || !base.expected_cells.is_empty() {
+            let cand_only = set_diff(cand.expected_cells.clone(), base.expected_cells.clone())
+            let base_only = set_diff(base.expected_cells.clone(), cand.expected_cells.clone())
+            if !cand_only.is_empty() || !base_only.is_empty() {
+                let n_cand = cand_only.len()
+                let n_base = base_only.len()
+                audit_lines.push("declaration_mismatch: expected_cells_v1 cand_only=${n_cand} [${join_examples(cand_only.clone())}] base_only=${n_base} [${join_examples(base_only.clone())}]")
+                incomplete_blocking += 1
+            }
+        }
+        sections.push(report.Section { title: "split audit".clone(), lines: audit_lines })
+
+        // stats comparison: empty traces never summarize (no empty
+        // env/salt key can enter compare). In declared mode only
+        // matched cells are compared; unmatched expected cells are
+        // named incomplete-comparison lines, never WORSE.
+        let base_stats = Vec.new<stats.EnvStats>()
+        for trace in base_traces {
+            if trace.len() > 0 {
+                base_stats.push(stats.summarize(trace))
+            }
+        }
+        let cand_stats = Vec.new<stats.EnvStats>()
+        for trace in cand_traces {
+            if trace.len() > 0 {
+                cand_stats.push(stats.summarize(trace))
+            }
+        }
+        let stat_lines = Vec.new<str>()
+        let worse = Vec.new<str>()
+        if !cand.expected_cells.is_empty() {
+            let cand_matched = Vec.new<stats.EnvStats>()
+            let base_matched = Vec.new<stats.EnvStats>()
+            for c in cand_stats {
+                if stat_has(base_stats.clone(), c.env.clone(), c.salt.clone()) {
+                    cand_matched.push(c.clone())
+                } else {
+                    stat_lines.push("missing baseline cell: ${c.env}/${c.salt}")
+                    incomplete_blocking += 1
+                }
+            }
+            for b in base_stats {
+                if stat_has(cand_matched.clone(), b.env.clone(), b.salt.clone()) {
+                    base_matched.push(b.clone())
+                } else {
+                    stat_lines.push("missing candidate cell: ${b.env}/${b.salt}")
+                    incomplete_blocking += 1
+                }
+            }
+            for w in stats.compare(base_matched, cand_matched) {
+                worse.push(w.clone())
+            }
+        } else {
+            for w in stats.compare(base_stats, cand_stats) {
+                worse.push(w.clone())
+            }
+        }
+        for w in worse {
+            stat_lines.push(w.clone())
+        }
+        sections.push(report.Section { title: "vs baseline".clone(), lines: stat_lines })
+
+        // model-check reachability
+        let reach_lines = Vec.new<str>()
+        if modelcheck.death_reaches_menu() {
+            reach_lines.push("death reaches menu/restart: reachable")
+        } else {
+            reach_lines.push("death reaches menu/restart: UNREACHABLE")
+            rule_blocking += 1
+        }
+        sections.push(report.Section { title: "model reachability".clone(), lines: reach_lines })
+
+        let min_shots = gate.min_shots_total ?? 1
+        let shots_ok = shots_total >= min_shots
+        let verdict = report.classify(rule_blocking, incomplete_blocking, shots_ok, !worse.is_empty())
+        let gate_pass = verdict == "PASS"
+        let rep = report.Report {
+            title: "generalization: ${candidate_dir} vs ${baseline_dir}".clone(),
+            gate_pass,
+            verdict: verdict.clone(),
+            sections,
+        }
+        std.sys.Fs.make_dir_all(out_root.clone())?
+        std.sys.write_text(std.path.join(out_root.clone(), "report.json"), report.to_json(rep))?
+        std.sys.write_text(std.path.join(out_root.clone(), "report.md"), report.to_markdown(rep))?
+        std.sys.Stdio.write_out(std.bytes.of_str(report.to_markdown(rep)))?
+        std.os.exit(report.exit_code(verdict.clone()))
+    }
+}

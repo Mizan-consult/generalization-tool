@@ -1,0 +1,16 @@
+{
+ "tuning_games": [
+  "demo-orbit"
+ ],
+ "heldout_games": [],
+ "attestation": "Synthetic minimal-pass example gate: demo-orbit is the tuning game; no held-out games declared. Pinning: run docs record the Blake3 hash of this file as gate_sha256.",
+ "min_shots_total": 1,
+ "max_pause_run": 30,
+ "death_window": 10,
+ "max_dodge_run": 60,
+ "train_seeds": [
+  "seed-1"
+ ],
+ "heldout_seeds": [],
+ "min_heldout_envs": 0
+}

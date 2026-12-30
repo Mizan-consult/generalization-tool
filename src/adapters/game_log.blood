@@ -1,0 +1,159 @@
+namespace game_log
+
+// Adapter: maps the existing harness log format to normalized records.
+// Only fields the harness writes today are mapped (steps.jsonl rows and
+// their meta; a subset of the meta keys). No values are invented, but
+// absent fields normalize to zero/empty at the Record level below, so
+// downstream code cannot tell "absent" from "really zero".
+
+@derive(std.Json)
+pub struct Meta {
+    pub intent: Option<str>,
+    pub events: Option<Vec<str>>,
+    pub screen: Option<str>,
+    pub shots: Option<i64>,
+    pub aim: Option<Vec<i64>>,
+    pub shot_excess: Option<f64>,
+    pub dodge_side: Option<i64>,
+    pub idle_rate: Option<f64>,
+    pub idle_steps: Option<i64>,
+    pub exploit_excess: Option<f64>,
+    pub exploit_blocked: Option<i64>,
+    pub self_corr: Option<f64>,
+    pub tick_credit: Option<i64>,
+    // Adapter contract v1: episode (attempt) boundary id for this
+    // step. Absent means the whole trace is one episode (legacy).
+    pub episode_id_v1: Option<str>,
+}
+
+@derive(std.Json)
+pub struct StepRow {
+    pub step: Option<i64>,
+    pub elapsed_s: Option<f64>,
+    pub tool: Option<str>,
+    pub meta: Option<Meta>,
+}
+
+pub struct Record {
+    pub env: str,
+    pub tool: str,
+    pub salt: str,
+    pub step: i64,
+    pub elapsed_s: f64,
+    pub intent: str,
+    pub events: Vec<str>,
+    pub screen: str,
+    pub meta: Meta,
+}
+
+pub fn steps_path(run_dir: str, salt: str, game: str) -> str {
+    std.path.join(
+        std.path.join(
+            std.path.join(
+                std.path.join(
+                    std.path.join(run_dir, "runs"), "eval"), salt),
+            game),
+        "${game}/steps.jsonl")
+}
+
+fn owned_meta(row: StepRow) -> Meta {
+    match row.meta {
+        .Some(m) => Meta {
+            intent: m.intent.clone(), events: m.events.clone(), screen: m.screen.clone(),
+            shots: m.shots.clone(), aim: m.aim.clone(), shot_excess: m.shot_excess.clone(),
+            dodge_side: m.dodge_side.clone(), idle_rate: m.idle_rate.clone(),
+            idle_steps: m.idle_steps.clone(), exploit_excess: m.exploit_excess.clone(),
+            exploit_blocked: m.exploit_blocked.clone(), self_corr: m.self_corr.clone(),
+            tick_credit: m.tick_credit.clone(), episode_id_v1: m.episode_id_v1.clone(),
+        },
+        .None => Meta {
+            intent: .None, events: .None, screen: .None, shots: .None,
+            aim: .None, shot_excess: .None, dodge_side: .None,
+            idle_rate: .None, idle_steps: .None, exploit_excess: .None,
+            exploit_blocked: .None, self_corr: .None, tick_credit: .None,
+            episode_id_v1: .None,
+        },
+    }
+}
+
+pub fn normalize(row: StepRow, game: str, salt: str) -> Record {
+    let meta = owned_meta(row)
+    let intent = ""
+    let events = Vec.new<str>()
+    let screen = ""
+    if meta.intent is .Some(v) {
+        intent = v.clone()
+    }
+    if meta.events is .Some(v) {
+        events = v.clone()
+    }
+    if meta.screen is .Some(v) {
+        screen = v.clone()
+    }
+    let tool = ""
+    if row.tool is .Some(v) {
+        tool = v.clone()
+    }
+    Record {
+        env: game.clone(),
+        tool,
+        salt: salt.clone(),
+        step: row.step ?? 0,
+        elapsed_s: row.elapsed_s ?? 0.0,
+        intent, events, screen,
+        meta,
+    }
+}
+
+pub fn decode_line(line: str) -> StepRow fails { std.json.Bad } {
+    std.json.decode<StepRow>(line)?
+}
+
+fn join3(a: str, b: str, c: str) -> str {
+    std.path.join(std.path.join(a, b), c)
+}
+
+fn doc_at(path: str) -> Option<manifest.RunDoc> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(t) = text else { return .None }
+    let doc: Option<manifest.RunDoc> = try std.json.decode<manifest.RunDoc>(t)
+    doc
+}
+
+// All run.json documents under <run>/runs/eval/<salt>/<game>/run.json.
+// A cell directory whose run.json is absent or undecodable is named
+// in notes (missing_run_doc / unreadable_run_doc), never skipped
+// silently.
+pub fn load_run_docs(run_dir: str, mut notes: Vec<str>) -> Vec<manifest.RunDoc> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out = Vec.new<manifest.RunDoc>()
+    let root = join3(run_dir, "runs", "eval")
+    if !std.sys.Fs.exists(root)? {
+        return out
+    }
+    for salt_entry in std.sys.Fs.list(root)? {
+        if salt_entry.kind is .Dir {
+            let salt_dir = std.path.join(root, salt_entry.name)
+            for game_entry in std.sys.Fs.list(salt_dir)? {
+                if game_entry.kind is .Dir {
+                    let p = join3(salt_dir, game_entry.name, "run.json")
+                    let d0 = doc_at(p.clone())
+                    if d0 is .None {
+                        if std.sys.Fs.exists(p.clone())? {
+                            notes.push("unreadable_run_doc: ${p}")
+                        } else {
+                            notes.push("missing_run_doc: ${p}")
+                        }
+                    }
+                    let d: Option<manifest.RunDoc> = match move d0 {
+                        .Some(doc) => { doc.salt = .Some(salt_entry.name.clone()); Option.Some(doc) },
+                        .None => Option.None,
+                    }
+                    if d is .Some(doc) {
+                        out.push(doc)
+                    }
+                }
+            }
+        }
+    }
+    out
+}

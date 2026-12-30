@@ -1,0 +1,601 @@
+namespace golden_tests
+
+// Pure-logic golden tests: most records are built in code from the
+// existing harness log fields (step, tool, elapsed_s,
+// meta.intent/events/screen, meta.shot_excess/idle_steps/
+// exploit_excess); the four decode tests use JSON literals shaped like
+// real harness lines. No filesystem coverage: these tests run under
+// `blood test --engine vm`, where host effects (e.g. Fs.read_text) are
+// refused, and the native lane needs Clang 16+ (see README).
+//
+// Disk fixtures under tests/golden/ are NOT read by these tests; they
+// are the same scenarios as steps.jsonl files for external/native
+// runners, and expected.json counts violations from trace_rules.check
+// plus modelcheck.check (not verdict() output). Cases NOT covered
+// here because the fields do not exist in the harness logs: version
+// mismatch (no version field anywhere), reward total mismatch (no
+// reward-total field; score/state/value are null). Episode
+// boundaries (meta.episode_id_v1) and declared split assignment
+// (group_id_v1/split_side_v1) are adapter-contract v1 fields and are
+// covered below.
+
+fn ev0() -> Vec<str> {
+    Vec.new<str>()
+}
+
+fn ev1(a: str) -> Vec<str> {
+    let v = Vec.new<str>()
+    v.push(a.clone())
+    v
+}
+
+fn two(a: str, b: str) -> Vec<str> {
+    let v = Vec.new<str>()
+    v.push(a.clone())
+    v.push(b.clone())
+    v
+}
+
+fn three(a: str, b: str, c: str) -> Vec<str> {
+    let v = Vec.new<str>()
+    v.push(a.clone())
+    v.push(b.clone())
+    v.push(c.clone())
+    v
+}
+
+fn mrow(step: i64, intent: str, screen: str, move events: Vec<str>) -> game_log.StepRow {
+    game_log.StepRow {
+        step: .Some(step),
+        elapsed_s: .Some(step.to_f64() * 0.2),
+        tool: .Some("skip".clone()),
+        meta: .Some(game_log.Meta {
+            intent: .Some(intent.clone()), events: .Some(events),
+            screen: .Some(screen.clone()), shots: .None, aim: .None,
+            shot_excess: .None, dodge_side: .None, idle_rate: .None,
+            idle_steps: .None, exploit_excess: .None, exploit_blocked: .None,
+            self_corr: .None, tick_credit: .None, episode_id_v1: .None,
+        }),
+    }
+}
+
+fn empty_meta() -> game_log.Meta {
+    game_log.Meta {
+        intent: .None, events: .None, screen: .None, shots: .None, aim: .None,
+        shot_excess: .None, dodge_side: .None, idle_rate: .None,
+        idle_steps: .None, exploit_excess: .None, exploit_blocked: .None,
+        self_corr: .None, tick_credit: .None, episode_id_v1: .None,
+    }
+}
+
+fn with_shot_excess(move r: game_log.StepRow, v: f64) -> game_log.StepRow {
+    let m = r.meta ?? empty_meta()
+    game_log.StepRow { meta: .Some(game_log.Meta { shot_excess: .Some(v), ..m }), ..r }
+}
+
+fn with_gate(move r: game_log.StepRow, idle_steps: i64, excess: f64) -> game_log.StepRow {
+    let m = r.meta ?? empty_meta()
+    game_log.StepRow {
+        meta: .Some(game_log.Meta {
+            idle_steps: .Some(idle_steps), exploit_excess: .Some(excess), ..m
+        }),
+        ..r
+    }
+}
+
+fn with_tool(move r: game_log.StepRow, t: str) -> game_log.StepRow {
+    game_log.StepRow { tool: .Some(t.clone()), ..r }
+}
+
+fn with_episode(move r: game_log.StepRow, id: str) -> game_log.StepRow {
+    let m = r.meta ?? empty_meta()
+    game_log.StepRow {
+        meta: .Some(game_log.Meta { episode_id_v1: .Some(id.clone()), ..m }),
+        ..r
+    }
+}
+
+fn rec(r: game_log.StepRow) -> game_log.Record {
+    game_log.normalize(r, "golden".clone(), "seed-heldout".clone())
+}
+
+fn verdict_of(records: Vec<game_log.Record>) -> Vec<str> {
+    trace_rules.verdict(records, trace_rules.default_config())
+}
+
+fn eq_vec(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn has_kind(findings: Vec<split_audit.Finding>, kind: str) -> bool {
+    for f in findings {
+        if f.kind == kind {
+            return true
+        }
+    }
+    false
+}
+
+fn doc(game: str, salt: str) -> manifest.RunDoc {
+    manifest.RunDoc {
+        games: .Some(ev1(game)),
+        seeds: .None,
+        minutes: .Some(1.0),
+        salt: .Some(salt.clone()),
+        gate_sha256: .None,
+        declared_actions_v1: .None,
+        expected_cells_v1: .None,
+        group_id_v1: .None,
+        split_side_v1: .None,
+        agent_file: .None,
+        env: .None,
+    }
+}
+
+fn doc_assign(game: str, salt: str, group: str, side: str) -> manifest.RunDoc {
+    manifest.RunDoc {
+        games: .Some(ev1(game)),
+        seeds: .None,
+        minutes: .Some(1.0),
+        salt: .Some(salt.clone()),
+        gate_sha256: .None,
+        declared_actions_v1: .None,
+        expected_cells_v1: .None,
+        group_id_v1: .Some(group.clone()),
+        split_side_v1: .Some(side.clone()),
+        agent_file: .None,
+        env: .None,
+    }
+}
+
+fn env_map(k: str, v: str) -> Option<std.Map<str, str>> {
+    let m = std.Map.new<str, str>()
+    m.insert(k.clone(), v.clone())
+    .Some(m)
+}
+
+fn doc_full(game: str, salt: str, hash: str,
+            env: Option<std.Map<str, str>>) -> manifest.RunDoc {
+    manifest.RunDoc {
+        agent_file: .Some(hash.clone()), env: env.clone(),
+        ..doc(game.clone(), salt.clone())
+    }
+}
+
+fn doc_agent(game: str, salt: str, hash: str) -> manifest.RunDoc {
+    manifest.RunDoc { agent_file: .Some(hash.clone()), ..doc(game.clone(), salt.clone()) }
+}
+
+fn make_gate(tuned: Vec<str>, heldout: Vec<str>, train_seeds: Vec<str>,
+             heldout_seeds: Vec<str>, min_envs: i64) -> split_audit.GateConfig {
+    split_audit.GateConfig {
+        tuning_games: tuned.clone(),
+        heldout_games: heldout.clone(),
+        attestation: .None,
+        min_shots_total: .None,
+        max_pause_run: .None,
+        death_window: .None,
+        max_dodge_run: .None,
+        train_seeds: train_seeds.clone(),
+        heldout_seeds: heldout_seeds.clone(),
+        min_heldout_envs: .Some(min_envs),
+    }
+}
+
+fn clean_records() -> Vec<game_log.Record> {
+    let rows = Vec.new<game_log.Record>()
+    rows.push(rec(mrow(1, "menu", "start", ev1("new_game"))))
+    rows.push(rec(mrow(2, "explore", "playing", ev0())))
+    rows.push(rec(with_shot_excess(mrow(3, "attack", "playing", ev0()), 0.0)))
+    rows.push(rec(with_shot_excess(
+        with_gate(mrow(4, "exploit", "playing", ev0()), 0, 1.0), 2.5)))
+    rows.push(rec(mrow(5, "dodge", "playing", ev1("danger"))))
+    rows.push(rec(mrow(6, "pause", "playing", ev0())))
+    rows.push(rec(mrow(7, "explore", "playing", ev0())))
+    rows
+}
+
+fn pause_records() -> Vec<game_log.Record> {
+    let rows = Vec.new<game_log.Record>()
+    rows.push(rec(mrow(1, "dodge", "playing", ev0())))
+    let s: i64 = 2
+    while s <= 36 {
+        rows.push(rec(mrow(s, "pause", "playing", ev0())))
+        s += 1
+    }
+    rows.push(rec(mrow(37, "explore", "playing", ev0())))
+    rows
+}
+
+test "valid held-out run passes" {
+    let v = verdict_of(clean_records())
+    assert v.is_empty()
+    let docs = Vec.new<manifest.RunDoc>()
+    docs.push(doc("heldout_game", "seed-heldout"))
+    let m0 = manifest.build("run", docs)
+    let m = manifest.with_provenance(m0, ev0(), .Some("h"))
+    let gate = make_gate(ev0(), ev1("heldout_game"), ev1("seed-train"), ev1("seed-heldout"), 1)
+    let findings = split_audit.audit(m, gate, .Some("h"), "h")
+    assert findings.is_empty()
+}
+
+test "invariant violation (pause must exit) fails" {
+    let v = verdict_of(pause_records())
+    assert eq_vec(v, ev1("pause_must_exit"))
+}
+
+test "train and held-out seed overlap fails" {
+    let docs = Vec.new<manifest.RunDoc>()
+    docs.push(doc("heldout_game", "seed-heldout"))
+    let m0 = manifest.build("run", docs)
+    let m = manifest.with_provenance(m0, ev0(), .Some("h"))
+    let gate = make_gate(ev0(), ev1("heldout_game"), two("seed-train", "seed-heldout"),
+                         two("seed-heldout", "seed-heldout-2"), 1)
+    let findings = split_audit.audit(m, gate, .Some("h"), "h")
+    assert has_kind(findings.clone(), "config_seed_overlap")
+    assert has_kind(findings, "seed_leakage")
+}
+
+test "step gap and duplicate step fail" {
+    let gap = Vec.new<game_log.Record>()
+    gap.push(rec(mrow(1, "explore", "playing", ev0())))
+    gap.push(rec(mrow(2, "explore", "playing", ev0())))
+    gap.push(rec(mrow(4, "explore", "playing", ev0())))
+    assert eq_vec(verdict_of(gap), ev1("step_gap"))
+
+    let dup = Vec.new<game_log.Record>()
+    dup.push(rec(mrow(1, "explore", "playing", ev0())))
+    dup.push(rec(mrow(2, "explore", "playing", ev0())))
+    dup.push(rec(mrow(2, "explore", "playing", ev0())))
+    assert eq_vec(verdict_of(dup), ev1("step_duplicate"))
+}
+
+test "action outside the declared set fails" {
+    let rows = Vec.new<game_log.Record>()
+    rows.push(rec(with_tool(mrow(1, "explore", "playing", ev0()), "teleport")))
+    assert eq_vec(verdict_of(rows), ev1("undeclared_action"))
+}
+
+test "death without menu or restart fails" {
+    let rows = Vec.new<game_log.Record>()
+    rows.push(rec(mrow(1, "explore", "playing", ev0())))
+    rows.push(rec(mrow(2, "explore", "playing", ev1("death"))))
+    rows.push(rec(mrow(3, "explore", "playing", ev0())))
+    rows.push(rec(mrow(4, "explore", "playing", ev0())))
+    assert eq_vec(verdict_of(rows), ev1("death_then_menu_or_restart"))
+}
+
+test "empty trace fails" {
+    let v = verdict_of(Vec.new<game_log.Record>())
+    assert eq_vec(v, ev1("empty_trace"))
+}
+
+test "insufficient held-out sample is reported" {
+    let rdocs = Vec.new<manifest.RunDoc>()
+    rdocs.push(doc("tuning_game", "seed-train"))
+    let m0 = manifest.build("run", rdocs)
+    let m = manifest.with_provenance(m0, ev1("tuning_game"), .Some("h"))
+    let gate = make_gate(ev1("tuning_game"),
+                         three("heldout_game_b", "heldout_game_c", "heldout_game"),
+                         ev1("seed-train"), ev1("seed-heldout"), 2)
+    let findings = split_audit.audit(m, gate, .Some("h"), "h")
+    assert has_kind(findings, "insufficient_heldout_sample")
+}
+
+test "verdict ordering is deterministic" {
+    let rows = Vec.new<game_log.Record>()
+    rows.push(rec(with_tool(mrow(1, "dodge", "playing", ev0()), "teleport")))
+    let s: i64 = 3
+    while s <= 38 {
+        rows.push(rec(mrow(s, "pause", "playing", ev0())))
+        s += 1
+    }
+    let v = verdict_of(rows)
+    assert eq_vec(v, three("step_gap", "undeclared_action", "pause_must_exit"))
+}
+
+test "time shift preserves verdicts" {
+    let before = verdict_of(pause_records())
+    let shifted = perturb.time_shift(pause_records(), 5.0)
+    let after = verdict_of(shifted)
+    assert eq_vec(before, after)
+    assert eq_vec(after, ev1("pause_must_exit"))
+}
+
+test "death reaches menu in the abstract model" {
+    assert modelcheck.death_reaches_menu()
+}
+
+test "decode fixture shape" {
+    let lit = r#"{"step":1,"elapsed_s":0.2,"tool":"skip","params":{},"meta":{"intent":"menu","events":["menu","new_game"],"screen":"start"}}"#
+    let row: Option<game_log.StepRow> = try game_log.decode_line(lit)
+    assert row.is_some()
+    if row is .Some(r) {
+        assert r.step == .Some(1)
+        assert r.tool == .Some("skip")
+        let rec = game_log.normalize(r, "golden".clone(), "seed-heldout".clone())
+        assert rec.intent == "menu"
+        assert rec.step == 1
+        assert verdict_of(vec_of1(rec)).is_empty()
+    }
+}
+
+fn vec_of1(r: game_log.Record) -> Vec<game_log.Record> {
+    let v = Vec.new<game_log.Record>()
+    v.push(r.clone())
+    v
+}
+
+test "decode full real shape" {
+    let lit = r#"{"step":6,"elapsed_s":1.2,"frame":24,"received_frame":30,"run_frame":26,"wall_latency_s":0.31,"effect_frame":28,"latency_frames":4,"action_sent_s":1.4,"action_sent_wall_s":12.5,"reply_s":0.04,"timings_s":{"observation":0.2,"agent":0.04,"action":0.5},"tool":"sequence","params":{"steps":[{"keys":["ArrowRight"],"duration_ms":500}]},"ok":true,"error":null,"score":null,"state":null,"value":null,"obs_image_sha256":"abc","frames":[21,22,23,24],"frames_sha256":["a"],"history_frames":0,"meta":{"intent":"explore","events":[],"screen":"playing","shots":0,"aim":null,"shot_excess":0.0,"dodge_side":0,"threat":null,"idle_rate":0.0,"idle_steps":0,"exploit_excess":null,"exploit_blocked":0,"self_corr":null,"tick_credit":0,"hud":{},"ocr":[]}}"#
+    let row: Option<game_log.StepRow> = try game_log.decode_line(lit)
+    assert row.is_some()
+    if row is .Some(r) {
+        assert r.step == .Some(6)
+        assert r.tool == .Some("sequence")
+        let rec = game_log.normalize(r, "golden".clone(), "seed-heldout".clone())
+        assert rec.intent == "explore"
+        assert rec.screen == "playing"
+        assert verdict_of(vec_of1(rec)).is_empty()
+    }
+}
+
+test "decode unknown extra key" {
+    let lit = r#"{"step":1,"elapsed_s":0.2,"tool":"skip","params":{},"surprise":123,"meta":{"intent":"menu","events":[],"screen":"start","zzz":true}}"#
+    let row: Option<game_log.StepRow> = try game_log.decode_line(lit)
+    assert row.is_some()
+    if row is .Some(r) {
+        assert r.step == .Some(1)
+    }
+}
+
+test "decode malformed line fails" {
+    let lit = r#"{"step": 1, "elapsed_s":"#
+    let row: Option<game_log.StepRow> = try game_log.decode_line(lit)
+    assert row.is_none()
+}
+
+test "verdict pass" {
+    assert report.classify(0, 0, true, false) == "PASS"
+    assert report.exit_code("PASS".clone()) == 0u8
+}
+
+test "verdict incomplete" {
+    assert report.classify(0, 3, true, false) == "INCOMPLETE"
+    assert report.exit_code("INCOMPLETE".clone()) == 2u8
+}
+
+test "verdict fail dominates incomplete" {
+    assert report.classify(1, 3, true, false) == "FAIL"
+    assert report.classify(0, 3, true, true) == "FAIL"
+    assert report.classify(0, 0, false, false) == "FAIL"
+    assert report.exit_code("FAIL".clone()) == 1u8
+}
+
+test "structural rule classification" {
+    assert trace_rules.is_structural("step_gap".clone())
+    assert trace_rules.is_structural("step_duplicate".clone())
+    assert trace_rules.is_structural("empty_trace".clone())
+    assert trace_rules.is_structural("episode_id_reuse".clone())
+    assert !trace_rules.is_structural("pause_must_exit".clone())
+    assert !trace_rules.is_structural("undeclared_action".clone())
+    assert !trace_rules.is_structural("dodge_not_sustained".clone())
+}
+
+test "episode boundaries reset step sequence" {
+    let rows = Vec.new<game_log.Record>()
+    rows.push(rec(with_episode(mrow(0, "explore", "playing", ev0()), "a0")))
+    rows.push(rec(with_episode(mrow(1, "explore", "playing", ev0()), "a0")))
+    rows.push(rec(with_episode(mrow(2, "explore", "playing", ev0()), "a0")))
+    rows.push(rec(with_episode(mrow(0, "explore", "playing", ev0()), "a1")))
+    rows.push(rec(with_episode(mrow(1, "explore", "playing", ev0()), "a1")))
+    assert verdict_of(rows).is_empty()
+}
+
+test "restarted numbering merged is structural" {
+    let rows = Vec.new<game_log.Record>()
+    rows.push(rec(mrow(0, "explore", "playing", ev0())))
+    rows.push(rec(mrow(1, "explore", "playing", ev0())))
+    rows.push(rec(mrow(2, "explore", "playing", ev0())))
+    rows.push(rec(mrow(0, "explore", "playing", ev0())))
+    rows.push(rec(mrow(1, "explore", "playing", ev0())))
+    assert eq_vec(verdict_of(rows), ev1("step_gap"))
+}
+
+test "episode id reuse is structural" {
+    let rows = Vec.new<game_log.Record>()
+    rows.push(rec(with_episode(mrow(0, "explore", "playing", ev0()), "a0")))
+    rows.push(rec(with_episode(mrow(1, "explore", "playing", ev0()), "a0")))
+    rows.push(rec(with_episode(mrow(0, "explore", "playing", ev0()), "a1")))
+    rows.push(rec(with_episode(mrow(0, "explore", "playing", ev0()), "a0")))
+    assert eq_vec(verdict_of(rows), ev1("episode_id_reuse"))
+}
+
+test "baseline leakage findings helper" {
+    let docs = Vec.new<manifest.RunDoc>()
+    docs.push(doc_assign("inst__x-1", "seed-train", "owner/repo", "tuning"))
+    docs.push(doc_assign("inst__y-2", "seed-heldout", "owner/repo", "heldout"))
+    let m = manifest.build("run", docs)
+    let findings = split_audit.leakage_findings(m)
+    assert has_kind(findings.clone(), "split_leakage")
+    for f in findings {
+        if f.kind == "split_leakage" {
+            assert f.detail == "group 'owner/repo' assigned to both tuning and held-out sides"
+        }
+    }
+    let cdocs = Vec.new<manifest.RunDoc>()
+    cdocs.push(doc_assign("inst__x-1", "seed-train", "owner/repo", "tuning"))
+    let cm = manifest.build("run", cdocs)
+    assert split_audit.leakage_findings(cm).is_empty()
+}
+
+test "split assignment mismatch by side" {
+    let cdocs = Vec.new<manifest.RunDoc>()
+    cdocs.push(doc_assign("inst__x-1", "seed-train", "owner/repo", "tuning"))
+    let cand = manifest.build("run", cdocs)
+    let bdocs = Vec.new<manifest.RunDoc>()
+    bdocs.push(doc_assign("inst__x-1", "seed-train", "owner/repo", "heldout"))
+    let base = manifest.build("run", bdocs)
+    let findings = split_audit.assignment_mismatches(cand, base)
+    let n: i64 = 0
+    for f in findings.clone() {
+        n += 1
+        assert f.kind == "split_assignment_mismatch"
+        assert f.detail == "game 'inst__x-1' candidate group='owner/repo' side='tuning' baseline group='owner/repo' side='heldout'"
+    }
+    assert n == 1
+    // Legacy trees (no assignment on either side): no mismatches.
+    let ldocs = Vec.new<manifest.RunDoc>()
+    ldocs.push(doc("inst__x-1", "seed-train"))
+    let legacy = manifest.build("run", ldocs)
+    assert split_audit.assignment_mismatches(legacy.clone(), legacy).is_empty()
+}
+
+test "split assignment mismatch by group" {
+    let cdocs = Vec.new<manifest.RunDoc>()
+    cdocs.push(doc_assign("inst__x-1", "seed-train", "owner/repo", "tuning"))
+    let cand = manifest.build("run", cdocs)
+    let bdocs = Vec.new<manifest.RunDoc>()
+    bdocs.push(doc_assign("inst__x-1", "seed-train", "owner/other", "tuning"))
+    let base = manifest.build("run", bdocs)
+    let findings = split_audit.assignment_mismatches(cand, base)
+    let n: i64 = 0
+    for f in findings {
+        n += 1
+        assert f.detail == "game 'inst__x-1' candidate group='owner/repo' side='tuning' baseline group='owner/other' side='tuning'"
+    }
+    assert n == 1
+}
+
+test "traces differ detection" {
+    let a = Vec.new<Vec<game_log.Record>>()
+    let ta = Vec.new<game_log.Record>()
+    ta.push(rec(mrow(1, "explore", "playing", ev0())))
+    ta.push(rec(mrow(2, "explore", "playing", ev0())))
+    a.push(ta.clone())
+    let b = Vec.new<Vec<game_log.Record>>()
+    b.push(ta.clone())
+    assert !trace_rules.traces_differ(a.clone(), b.clone())
+    let c = Vec.new<Vec<game_log.Record>>()
+    let tc = Vec.new<game_log.Record>()
+    tc.push(rec(with_tool(mrow(1, "explore", "playing", ev0()), "teleport")))
+    tc.push(rec(mrow(2, "explore", "playing", ev0())))
+    c.push(tc)
+    assert trace_rules.traces_differ(a.clone(), c)
+    b.push(ta.clone())
+    assert trace_rules.traces_differ(a, b)
+}
+
+test "agent_file aggregation" {
+    let docs = Vec.new<manifest.RunDoc>()
+    docs.push(doc_agent("g1", "seed-train", "hash1"))
+    docs.push(doc_agent("g2", "seed-train", "hash1"))
+    let m = manifest.build("run", docs)
+    assert m.agent_file == .Some("hash1".clone())
+    let docs2 = Vec.new<manifest.RunDoc>()
+    docs2.push(doc_agent("g1", "seed-train", "hash1"))
+    docs2.push(doc_agent("g2", "seed-train", "hash2"))
+    let m2 = manifest.build("run", docs2)
+    assert m2.agent_file == .None
+    let docs3 = Vec.new<manifest.RunDoc>()
+    docs3.push(doc("g1", "seed-train"))
+    let m3 = manifest.build("run", docs3)
+    assert m3.agent_file == .None
+}
+
+test "static scan grouping reconciles" {
+    let lines = Vec.new<str>()
+    lines.push("a.py:10 magic_number literal 5".clone())
+    lines.push("b.py:3 other_rule blah".clone())
+    lines.push("a.py:20 magic_number literal 6".clone())
+    lines.push("a.py:30 magic_number literal 7".clone())
+    lines.push("a.py:40 magic_number literal 8".clone())
+    let out = report.group_scan_lines(lines)
+    let want = Vec.new<str>()
+    want.push("magic_number a.py: 4".clone())
+    want.push("a.py:10 magic_number literal 5".clone())
+    want.push("a.py:20 magic_number literal 6".clone())
+    want.push("a.py:30 magic_number literal 7".clone())
+    want.push("other_rule b.py: 1".clone())
+    want.push("b.py:3 other_rule blah".clone())
+    want.push("total: 5 finding(s) in 2 group(s)".clone())
+    assert eq_vec(out, want)
+    assert eq_vec(report.group_scan_lines(Vec.new<str>()), ev1("total: 0 finding(s) in 0 group(s)"))
+}
+
+test "allowlist scope matches absolute and relative paths" {
+    assert static_scan.scope_matches("/abs/tree/demo_pkg/planner.py".clone(), "demo_pkg/planner.py".clone())
+    assert static_scan.scope_matches("demo_pkg/planner.py".clone(), "demo_pkg/planner.py".clone())
+    assert static_scan.scope_matches("./demo_pkg/planner.py".clone(), "demo_pkg/planner.py".clone())
+    assert static_scan.scope_matches("repo/demo_pkg/planner.py".clone(), "demo_pkg/planner.py".clone())
+    assert !static_scan.scope_matches("other/planner.py".clone(), "demo_pkg/planner.py".clone())
+    assert !static_scan.scope_matches("xdemo_pkg/planner.py".clone(), "demo_pkg/planner.py".clone())
+    assert !static_scan.scope_matches("/abs/tree/demo_pkg/planner.py.bak".clone(), "demo_pkg/planner.py".clone())
+    assert static_scan.scope_matches("/abs/tree/anything.py".clone(), "".clone())
+}
+
+test "identical agent comparable traces differ triggers" {
+    let cd = Vec.new<manifest.RunDoc>()
+    cd.push(doc_full("g1", "seed-train", "hash1", env_map("K", "v")))
+    let cand = manifest.build("run", cd)
+    let bd = Vec.new<manifest.RunDoc>()
+    bd.push(doc_full("g1", "seed-train", "hash1", env_map("K", "v")))
+    let base = manifest.build("run", bd)
+    assert manifest.agent_identity_suspect(cand.clone(), base.clone(), true)
+    assert !manifest.agent_identity_suspect(cand, base, false)
+}
+
+test "identical agent incomparable or unrecorded never triggers" {
+    let cd = Vec.new<manifest.RunDoc>()
+    cd.push(doc_full("g1", "seed-train", "hash1", env_map("K", "v")))
+    let cand = manifest.build("run", cd)
+    let bd = Vec.new<manifest.RunDoc>()
+    bd.push(doc_full("g1", "seed-heldout", "hash1", env_map("K", "v")))
+    let base_salt = manifest.build("run", bd)
+    assert !manifest.agent_identity_suspect(cand.clone(), base_salt, true)
+    let gd = Vec.new<manifest.RunDoc>()
+    gd.push(doc_full("g2", "seed-train", "hash1", env_map("K", "v")))
+    let base_game = manifest.build("run", gd)
+    assert !manifest.agent_identity_suspect(cand.clone(), base_game, true)
+    let ed = Vec.new<manifest.RunDoc>()
+    ed.push(doc_full("g1", "seed-train", "hash1", env_map("K", "other")))
+    let base_env = manifest.build("run", ed)
+    assert !manifest.agent_identity_suspect(cand.clone(), base_env, true)
+    let nd = Vec.new<manifest.RunDoc>()
+    nd.push(doc("g1", "seed-train"))
+    let nohash = manifest.build("run", nd)
+    assert !manifest.agent_identity_suspect(nohash.clone(), nohash.clone(), true)
+}
+
+test "verdict precedence fail over incomplete" {
+    assert report.classify(2, 5, false, true) == "FAIL"
+    assert report.exit_code(report.classify(2, 5, false, true)) == 1u8
+    assert report.classify(0, 5, true, false) == "INCOMPLETE"
+}
+
+test "split leakage by group assignment" {
+    let docs = Vec.new<manifest.RunDoc>()
+    docs.push(doc_assign("inst__x-1", "seed-train", "owner/repo", "tuning"))
+    docs.push(doc_assign("inst__y-2", "seed-heldout", "owner/repo", "heldout"))
+    let m0 = manifest.build("run", docs)
+    let m = manifest.with_provenance(m0, ev0(), .Some("h"))
+    let gate = make_gate(ev0(), ev0(), ev1("seed-train"), ev1("seed-heldout"), 1)
+    let findings = split_audit.audit(m, gate, .Some("h"), "h")
+    assert has_kind(findings.clone(), "split_leakage")
+    assert !has_kind(findings.clone(), "insufficient_heldout_sample")
+    for f in findings {
+        if f.kind == "split_leakage" {
+            assert f.detail == "group 'owner/repo' assigned to both tuning and held-out sides"
+        }
+    }
+}
